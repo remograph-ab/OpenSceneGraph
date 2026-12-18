@@ -205,6 +205,9 @@ class Document
         void setPreserveNonOsgAttrsAsUserData(bool flag) { _preserveNonOsgAttrsAsUserData = flag; }
         bool getPreserveNonOsgAttrsAsUserData() const { return _preserveNonOsgAttrsAsUserData; }
 
+        void setPreserveLightPointAttrsAsUserData(bool flag) { _preserveLightPointAttrsAsUserData = flag; }
+        bool getPreserveLightPointAttrsAsUserData() const { return _preserveLightPointAttrsAsUserData; }
+
     protected:
 
         // Options
@@ -219,6 +222,7 @@ class Document
         bool                        _doUnitsConversion;
         bool                        _readObjectRecordData;
         bool                        _preserveNonOsgAttrsAsUserData;
+        bool                        _preserveLightPointAttrsAsUserData;
         CoordUnits                  _desiredUnits;
 
         bool                        _keepExternalReferences;

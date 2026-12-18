@@ -99,6 +99,7 @@ public:
     void writeLightSource( const osg::LightSource& ls );
     void writeSwitch( const osgSim::MultiSwitch* ms );
     void writeSwitch( const osg::Switch* ms );
+    void writeLightPointSystem( const osgSim::MultiSwitch* ms );
     void writeLightPoint( const osgSim::LightPointNode* lpn );
 
     // Ancillary records

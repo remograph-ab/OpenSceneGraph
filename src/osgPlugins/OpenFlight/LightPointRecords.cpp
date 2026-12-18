@@ -22,10 +22,12 @@
 #include <osgSim/LightPointNode>
 #include <osg/Texture2D>
 #include <osg/NodeVisitor>
+#include <osg/ValueObject>
 #include <cmath>
 #include "Registry.h"
 #include "Document.h"
 #include "RecordInputStream.h"
+#include "LightPointUserValues.h"
 
 using namespace flt;
 
@@ -131,6 +133,7 @@ class LightPoint : public PrimaryRecord
     float32 _transparentFalloffScalar;
     float32 _transparentFalloffClamp;
     float32 _fog;
+    float32 _fogIntensity;
     float32 _sizeDifferenceThreshold;
     int32   _directionality;
     float32 _lobeHorizontal;
@@ -171,6 +174,7 @@ public:
         _transparentFalloffScalar(0.0f),
         _transparentFalloffClamp(0.0f),
         _fog(0.0f),
+        _fogIntensity(0.0f),
         _sizeDifferenceThreshold(0.0f),
         _directionality(0),
         _lobeHorizontal(0.0f),
@@ -279,7 +283,7 @@ protected:
         _transparentFalloffScalar = in.readFloat32();
         _transparentFalloffClamp = in.readFloat32();
         _fog = in.readFloat32();
-        in.forward(4);
+        _fogIntensity = in.readFloat32(); // Reserved in 15.8, fog intensity in the appearance palette
         _sizeDifferenceThreshold = in.readFloat32();
         _directionality = in.readInt32();
         _lobeHorizontal = in.readFloat32();
@@ -299,6 +303,42 @@ protected:
         _lpn->setName(id);
         _lpn->setMinPixelSize(_minPixelSize);
         _lpn->setMaxPixelSize(_maxPixelSize);
+
+        // Keep the fields osgSim has no place for, so that the writer can write them back
+        if (document.getPreserveLightPointAttrsAsUserData())
+        {
+            using namespace lpuv;
+            _lpn->setUserValue(SURFACE_MATERIAL, (int)_material);
+            _lpn->setUserValue(FEATURE_ID, (int)_feature);
+            _lpn->setUserValue(DISPLAY_MODE, (int)_displayMode);
+            _lpn->setUserValue(BACK_INTENSITY, (float)_intensityBack);
+            _lpn->setUserValue(MIN_DEFOCUS, (float)_minDefocus);
+            _lpn->setUserValue(MAX_DEFOCUS, (float)_maxDefocus);
+            _lpn->setUserValue(FADING_MODE, (int)_fadeMode);
+            _lpn->setUserValue(FOG_PUNCH_MODE, (int)_fogPunchMode);
+            _lpn->setUserValue(DIRECTIONAL_MODE, (int)_directionalMode);
+            _lpn->setUserValue(RANGE_MODE, (int)_rangeMode);
+            _lpn->setUserValue(TRANSPARENT_FALLOFF_PIXEL_SIZE, (float)_transparentFalloff);
+            _lpn->setUserValue(TRANSPARENT_FALLOFF_EXPONENT, (float)_transparentFalloffExponent);
+            _lpn->setUserValue(TRANSPARENT_FALLOFF_SCALAR, (float)_transparentFalloffScalar);
+            _lpn->setUserValue(TRANSPARENT_FALLOFF_CLAMP, (float)_transparentFalloffClamp);
+            _lpn->setUserValue(FOG_SCALAR, (float)_fog);
+            _lpn->setUserValue(FOG_INTENSITY, (float)_fogIntensity);
+            _lpn->setUserValue(SIZE_DIFFERENCE_THRESHOLD, (float)_sizeDifferenceThreshold);
+            _lpn->setUserValue(DIRECTIONALITY, (int)_directionality);
+            _lpn->setUserValue(HORIZONTAL_LOBE_ANGLE, (float)_lobeHorizontal);
+            _lpn->setUserValue(VERTICAL_LOBE_ANGLE, (float)_lobeVertical);
+            _lpn->setUserValue(LOBE_ROLL_ANGLE, (float)_lobeRoll);
+            _lpn->setUserValue(DIRECTIONAL_FALLOFF_EXPONENT, (float)_falloff);
+            _lpn->setUserValue(DIRECTIONAL_AMBIENT_INTENSITY, (float)_ambientIntensity);
+            _lpn->setUserValue(ANIMATION_PERIOD, (float)_animationPeriod);
+            _lpn->setUserValue(ANIMATION_PHASE_DELAY, (float)_animationPhaseDelay);
+            _lpn->setUserValue(ANIMATION_ENABLED_PERIOD, (float)_animationPeriodEnable);
+            _lpn->setUserValue(SIGNIFICANCE, (float)_significance);
+            _lpn->setUserValue(DRAW_ORDER, (int)_drawOrder);
+            _lpn->setUserValue(FLAGS, (unsigned int)_flags);
+            _lpn->setUserValue(ANIMATION_AXIS, _animationAxis);
+        }
 
         // Add to parent
         if (_parent.valid())
@@ -451,7 +491,7 @@ protected:
         std::string id = in.readString(8);
         int32 appearanceIndex = in.readInt32();
         int32 animationIndex = in.readInt32();
-        /*int32 drawOrder =*/ in.readInt32();           // for calligraphic lights
+        int32 drawOrder = in.readInt32();           // for calligraphic lights
 
         LightPointAppearancePool* lpAppearancePool = document.getOrCreateLightPointAppearancePool();
         _appearance = lpAppearancePool->get(appearanceIndex);
@@ -461,6 +501,62 @@ protected:
 
         _lpn = new osgSim::LightPointNode;
         _lpn->setName(id);
+
+        // Keep the fields osgSim has no place for, so that the writer can write them back
+        // (as an inline light point, palette-only fields such as visibility range are lost)
+        if (document.getPreserveLightPointAttrsAsUserData())
+        {
+            using namespace lpuv;
+            _lpn->setUserValue(DRAW_ORDER, (int)drawOrder);
+            if (_appearance.valid())
+            {
+                _lpn->setUserValue(SURFACE_MATERIAL, (int)_appearance->materialCode);
+                _lpn->setUserValue(FEATURE_ID, (int)_appearance->featureID);
+                _lpn->setUserValue(DISPLAY_MODE, (int)_appearance->displayMode);
+                _lpn->setUserValue(BACK_INTENSITY, (float)_appearance->intensityBack);
+                _lpn->setUserValue(MIN_DEFOCUS, (float)_appearance->minDefocus);
+                _lpn->setUserValue(MAX_DEFOCUS, (float)_appearance->maxDefocus);
+                _lpn->setUserValue(FADING_MODE, (int)_appearance->fadingMode);
+                _lpn->setUserValue(FOG_PUNCH_MODE, (int)_appearance->fogPunchMode);
+                _lpn->setUserValue(DIRECTIONAL_MODE, (int)_appearance->directionalMode);
+                _lpn->setUserValue(RANGE_MODE, (int)_appearance->rangeMode);
+                _lpn->setUserValue(TRANSPARENT_FALLOFF_PIXEL_SIZE, (float)_appearance->transparentFalloffPixelSize);
+                _lpn->setUserValue(TRANSPARENT_FALLOFF_EXPONENT, (float)_appearance->transparentFalloffExponent);
+                _lpn->setUserValue(TRANSPARENT_FALLOFF_SCALAR, (float)_appearance->transparentFalloffScalar);
+                _lpn->setUserValue(TRANSPARENT_FALLOFF_CLAMP, (float)_appearance->transparentFalloffClamp);
+                _lpn->setUserValue(FOG_SCALAR, (float)_appearance->fogScalar);
+                _lpn->setUserValue(FOG_INTENSITY, (float)_appearance->fogIntensity);
+                _lpn->setUserValue(SIZE_DIFFERENCE_THRESHOLD, (float)_appearance->sizeDifferenceThreshold);
+                _lpn->setUserValue(DIRECTIONALITY, (int)_appearance->directionality);
+                _lpn->setUserValue(HORIZONTAL_LOBE_ANGLE, (float)_appearance->horizontalLobeAngle);
+                _lpn->setUserValue(VERTICAL_LOBE_ANGLE, (float)_appearance->verticalLobeAngle);
+                _lpn->setUserValue(LOBE_ROLL_ANGLE, (float)_appearance->lobeRollAngle);
+                _lpn->setUserValue(DIRECTIONAL_FALLOFF_EXPONENT, (float)_appearance->directionalFalloffExponent);
+                _lpn->setUserValue(DIRECTIONAL_AMBIENT_INTENSITY, (float)_appearance->directionalAmbientIntensity);
+                _lpn->setUserValue(SIGNIFICANCE, (float)_appearance->significance);
+
+                // Animation comes from the animation palette, add its type to the appearance flags
+                const uint32 FLASHING = 0x80000000u >> 9, ROTATING = 0x80000000u >> 10, ROTATE_CC = 0x80000000u >> 11;
+                uint32 flags = _appearance->flags;
+                if (_animation.valid())
+                {
+                    if (_animation->animationType == LPAnimation::ROTATING)
+                        flags |= ROTATING;
+                    else
+                        flags |= FLASHING;
+                    if (_animation->flags & (0x80000000u >> 2))
+                        flags |= ROTATE_CC;
+                }
+                _lpn->setUserValue(FLAGS, (unsigned int)flags);
+            }
+            if (_animation.valid())
+            {
+                _lpn->setUserValue(ANIMATION_PERIOD, (float)_animation->animationPeriod);
+                _lpn->setUserValue(ANIMATION_PHASE_DELAY, (float)_animation->animationPhaseDelay);
+                _lpn->setUserValue(ANIMATION_ENABLED_PERIOD, (float)_animation->animationEnabledPeriod);
+                _lpn->setUserValue(ANIMATION_AXIS, _animation->axisOfRotation);
+            }
+        }
 
         if (_appearance.valid())
         {
@@ -520,7 +616,7 @@ protected:
 
     virtual ~LightPointSystem() {}
 
-    virtual void readRecord(RecordInputStream& in, Document& /*document*/)
+    virtual void readRecord(RecordInputStream& in, Document& document)
     {
         std::string id = in.readString(8);
 
@@ -533,6 +629,13 @@ protected:
 
         _switch->setName(id);
         _lps->setName(id);
+
+        // Mark the switch, so that the writer writes it back as a light point system
+        if (document.getPreserveLightPointAttrsAsUserData())
+        {
+            _switch->setUserValue(lpuv::LIGHT_POINT_SYSTEM, true);
+            _switch->setUserValue(lpuv::LIGHT_POINT_SYSTEM_FLAGS, (unsigned int)_flags);
+        }
         _lps->setIntensity(_intensity);
 
         switch (_animationState)

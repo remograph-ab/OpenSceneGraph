@@ -39,6 +39,7 @@ SET(TARGET_H
     FltExportVisitor.h
     FltWriteResult.h
     Document.h
+    LightPointUserValues.h
     LightSourcePaletteManager.h
     MaterialPaletteManager.h
     Pools.h

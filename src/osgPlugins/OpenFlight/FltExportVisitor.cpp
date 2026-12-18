@@ -49,6 +49,8 @@
 #include <osgSim/MultiSwitch>
 #include <osgSim/LightPointNode>
 #include <osgSim/ObjectRecordData>
+#include <osg/ValueObject>
+#include "LightPointUserValues.h"
 
 #ifdef _MSC_VER
 // Disable this warning. It's OK for us to use 'this' in initializer list,
@@ -156,7 +158,12 @@ FltExportVisitor::apply( osg::Group& node )
     osgSim::MultiSwitch* multiSwitch = dynamic_cast<osgSim::MultiSwitch*>( &node );
     if (multiSwitch)
     {
-        writeSwitch( multiSwitch );
+        // A light point system read from OpenFlight is marked by the reader
+        bool lightPointSystem = false;
+        if (multiSwitch->getUserValue( std::string( lpuv::LIGHT_POINT_SYSTEM ), lightPointSystem ) && lightPointSystem)
+            writeLightPointSystem( multiSwitch );
+        else
+            writeSwitch( multiSwitch );
     }
 
     else

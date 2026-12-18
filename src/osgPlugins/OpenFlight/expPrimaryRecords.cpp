@@ -29,9 +29,44 @@
 #include <osgSim/MultiSwitch>
 #include <osgSim/DOFTransform>
 #include <osgSim/LightPointNode>
+#include <osgSim/BlinkSequence>
+#include <osgSim/LightPointSystem>
 #include <osgSim/ObjectRecordData>
+#include <osg/ValueObject>
 
 #include <stdlib.h>
+
+#include "LightPointUserValues.h"
+
+namespace
+{
+// User value stored by the reader, or defaultValue if there is none
+template<typename T>
+T userValue( const osg::Object* object, const char* name, const T& defaultValue )
+{
+    T value;
+    return object->getUserValue( std::string( name ), value ) ? value : defaultValue;
+}
+
+// Light point system of the first light point node below node, if any
+const osgSim::LightPointSystem* findLightPointSystem( const osg::Node* node )
+{
+    const osgSim::LightPointNode* lpn = dynamic_cast< const osgSim::LightPointNode* >( node );
+    if (lpn)
+        return lpn->getLightPointSystem();
+    const osg::Group* group = node->asGroup();
+    if (group)
+    {
+        for (unsigned int i = 0; i < group->getNumChildren(); ++i)
+        {
+            const osgSim::LightPointSystem* lps = findLightPointSystem( group->getChild( i ) );
+            if (lps)
+                return lps;
+        }
+    }
+    return NULL;
+}
+}
 
 // FIXME: This header was copied verbatim from the importer, with the only change
 // being that the symbols it defines are placed in namespace 'fltexp' instead
@@ -577,6 +612,43 @@ FltExportVisitor::writeSwitch( const osgSim::MultiSwitch* ms )
 
 
 void
+FltExportVisitor::writeLightPointSystem( const osgSim::MultiSwitch* ms )
+{
+    // The reader turns a light point system record into a MultiSwitch (switch set 0 = all off,
+    // 1 = all on, active set 1 if enabled) and an osgSim::LightPointSystem on its light points
+    float32 intensity( 1.f );
+    int32 animationState( 1 );
+    const osgSim::LightPointSystem* lps = findLightPointSystem( ms );
+    if (lps)
+    {
+        intensity = lps->getIntensity();
+        // Creator stores 1 for on and 0 for off, contrary to the 15.8 spec (see the reader)
+        switch (lps->getAnimationState())
+        {
+            case osgSim::LightPointSystem::ANIMATION_OFF: animationState = 0; break;
+            case osgSim::LightPointSystem::ANIMATION_RANDOM: animationState = 2; break;
+            case osgSim::LightPointSystem::ANIMATION_ON:
+            default: animationState = 1; break;
+        }
+    }
+    const uint32 ENABLED = 0x80000000u;
+    uint32 flags = userValue<unsigned int>( ms, lpuv::LIGHT_POINT_SYSTEM_FLAGS, ENABLED ) & ~ENABLED;
+    if (ms->getActiveSwitchSet() != 0)
+        flags |= ENABLED;
+
+    const uint16 length( 24 );
+    IdHelper id( *this, ms->getName() );
+
+    _records->writeInt16( (int16) LIGHT_POINT_SYSTEM_OP );
+    _records->writeInt16( length );
+    _records->writeID( id );
+    _records->writeFloat32( intensity ); // Intensity
+    _records->writeInt32( animationState ); // Animation state
+    _records->writeUInt32( flags ); // Flags
+}
+
+
+void
 FltExportVisitor::writeSwitch( const osg::Switch* sw )
 {
     // An osg::Switch is just a special case of an osgSim::MultiSwitch
@@ -657,8 +729,6 @@ FltExportVisitor::writeLightPoint( const osgSim::LightPointNode* lpn )
         VISIBLE_DUSK    = 0x80000000u >> 16,
         VISIBLE_NIGHT    = 0x80000000u >> 17
     };
-    int32 flags( NO_BACK_COLOR );
-
     if (lpn->getNumLightPoints() == 0)
         return;
 
@@ -670,24 +740,55 @@ FltExportVisitor::writeLightPoint( const osgSim::LightPointNode* lpn )
     // parameters for all LightPoints in the LightPointNode.
     const osgSim::LightPoint& lp0 = lpn->getLightPoint( 0 );
 
-    // No really good mapping between OSG and FLT light point animations.
-    float32 animPeriod( 0.f );
-    float32 animEnabled( 0.f );
-    float32 animPhaseDelay( 0.f );
+    // Fields osgSim has no place for come from user values the reader stored (see
+    // LightPointUserValues.h), otherwise defaults are written
+    using namespace lpuv;
+    uint32 flags = userValue<unsigned int>( lpn, FLAGS, NO_BACK_COLOR );
+
+    // FLT animation is one on and one off interval per period. The reader turns it into
+    // an off pulse followed by an on pulse, so the period is the sum of all pulses and the
+    // enabled period the sum of the lit pulses (color not black/transparent).
+    float32 animPeriod = userValue<float>( lpn, ANIMATION_PERIOD, 0.f );
+    float32 animEnabled = userValue<float>( lpn, ANIMATION_ENABLED_PERIOD, 0.f );
+    float32 animPhaseDelay = userValue<float>( lpn, ANIMATION_PHASE_DELAY, 0.f );
     if (lp0._blinkSequence != NULL)
     {
-        flags |= FLASHING;
-        animPeriod = 4.f;
-        animEnabled = 2.f;
+        if (!(flags & (FLASHING | ROTATING)))
+            flags |= FLASHING;
+        const osgSim::BlinkSequence* blink = lp0._blinkSequence.get();
+        double period = 0.0, enabled = 0.0;
+        for (int i = 0; i < blink->getNumPulses(); ++i)
+        {
+            double length;
+            osg::Vec4 color;
+            blink->getPulse( i, length, color );
+            period += length;
+            if (color.a() > 0.f && (color.r() > 0.f || color.g() > 0.f || color.b() > 0.f))
+                enabled += length;
+        }
+        if (period > 0.0)
+        {
+            animPeriod = (float32) period;
+            animEnabled = (float32) enabled;
+        }
+        else if (animPeriod <= 0.f)
+        {
+            // No pulses, keep the old default
+            animPeriod = 4.f;
+            animEnabled = 2.f;
+        }
         animPhaseDelay = lp0._blinkSequence->getPhaseShift();
     }
+    // Without a blink sequence, stored flags are kept as they are (e.g. a flashing bit with no
+    // animation, as Creator may write it)
 
     // Note that true bidirectional light points are currently unsupported (they are unavailable
-    // in OSG, so we never write them out to FLT as BIDIRECTIONAL.
-    int32 directionality( OMNIDIRECTIONAL );
-    float32 horizLobe( 360.f );
-    float32 vertLobe( 360.f );
-    float32 lobeRoll( 0.f );
+    // in OSG): the reader turns them into two light points, so they are written as UNIDIRECTIONAL.
+    // Without a sector, the stored directionality and lobe angles are kept.
+    int32 directionality = userValue<int>( lpn, DIRECTIONALITY, OMNIDIRECTIONAL );
+    float32 horizLobe = userValue<float>( lpn, HORIZONTAL_LOBE_ANGLE, 360.f );
+    float32 vertLobe = userValue<float>( lpn, VERTICAL_LOBE_ANGLE, 360.f );
+    float32 lobeRoll = userValue<float>( lpn, LOBE_ROLL_ANGLE, 0.f );
     const osgSim::DirectionalSector* dirSector = dynamic_cast< osgSim::DirectionalSector* >( lp0._sector.get() );
     if (dirSector)
     {
@@ -707,41 +808,41 @@ FltExportVisitor::writeLightPoint( const osgSim::LightPointNode* lpn )
         _records->writeInt16( (int16) LIGHT_POINT_OP );
         _records->writeInt16( length );
         _records->writeID( id );
-        _records->writeInt16( 0 ); // Surface material code
-        _records->writeInt16( 0 ); // Feature ID
+        _records->writeInt16( (int16) userValue<int>( lpn, SURFACE_MATERIAL, 0 ) ); // Surface material code
+        _records->writeInt16( (int16) userValue<int>( lpn, FEATURE_ID, 0 ) ); // Feature ID
         _records->writeUInt32( ~0u ); // OpenFlight erroneously say -1, so will assume ~0u is OK.  Back color for bidirectional
-        _records->writeInt32( EITHER ); // Display mode
+        _records->writeInt32( userValue<int>( lpn, DISPLAY_MODE, EITHER ) ); // Display mode
         _records->writeFloat32( lp0._intensity ); // Intensity
-        _records->writeFloat32( 0.f ); // Back intensity TBD
-        _records->writeFloat32( 0.f ); // min defocus
-        _records->writeFloat32( 0.f ); // max defocus
-        _records->writeInt32( DISABLE ); // Fading mode
-        _records->writeInt32( DISABLE ); // Fog punch mode
-        _records->writeInt32( DISABLE ); // Directional mode
-        _records->writeInt32( 0 ); // Range mode
+        _records->writeFloat32( userValue<float>( lpn, BACK_INTENSITY, 0.f ) ); // Back intensity
+        _records->writeFloat32( userValue<float>( lpn, MIN_DEFOCUS, 0.f ) ); // min defocus
+        _records->writeFloat32( userValue<float>( lpn, MAX_DEFOCUS, 0.f ) ); // max defocus
+        _records->writeInt32( userValue<int>( lpn, FADING_MODE, DISABLE ) ); // Fading mode
+        _records->writeInt32( userValue<int>( lpn, FOG_PUNCH_MODE, DISABLE ) ); // Fog punch mode
+        _records->writeInt32( userValue<int>( lpn, DIRECTIONAL_MODE, DISABLE ) ); // Directional mode
+        _records->writeInt32( userValue<int>( lpn, RANGE_MODE, 0 ) ); // Range mode
         _records->writeFloat32( lpn->getMinPixelSize() ); // min pixel size
         _records->writeFloat32( lpn->getMaxPixelSize() ); // max pixel size
         _records->writeFloat32( lp0._radius * 2.f ); // Actual size
-        _records->writeFloat32( 1.f ); // transparent falloff pixel size
-        _records->writeFloat32( 1.f ); // Transparent falloff exponent
-        _records->writeFloat32( 1.f ); // Transparent falloff scalar
-        _records->writeFloat32( 0.f ); // Transparent falloff clamp
-        _records->writeFloat32( 1.f ); // Fog scalar
-        _records->writeFloat32( 0.f ); // Reserved
-        _records->writeFloat32( 0.f ); // Size difference threshold
+        _records->writeFloat32( userValue<float>( lpn, TRANSPARENT_FALLOFF_PIXEL_SIZE, 1.f ) ); // transparent falloff pixel size
+        _records->writeFloat32( userValue<float>( lpn, TRANSPARENT_FALLOFF_EXPONENT, 1.f ) ); // Transparent falloff exponent
+        _records->writeFloat32( userValue<float>( lpn, TRANSPARENT_FALLOFF_SCALAR, 1.f ) ); // Transparent falloff scalar
+        _records->writeFloat32( userValue<float>( lpn, TRANSPARENT_FALLOFF_CLAMP, 0.f ) ); // Transparent falloff clamp
+        _records->writeFloat32( userValue<float>( lpn, FOG_SCALAR, 1.f ) ); // Fog scalar
+        _records->writeFloat32( userValue<float>( lpn, FOG_INTENSITY, 0.f ) ); // Reserved (fog intensity)
+        _records->writeFloat32( userValue<float>( lpn, SIZE_DIFFERENCE_THRESHOLD, 0.f ) ); // Size difference threshold
         _records->writeInt32( directionality ); // Directionality
         _records->writeFloat32( horizLobe ); // Horizontal lobe angle
         _records->writeFloat32( vertLobe ); // Vertical lobe angle
         _records->writeFloat32( lobeRoll ); // Lobe roll angle
-        _records->writeFloat32( 0.f ); // Directional falloff exponent
-        _records->writeFloat32( 0.f ); // Directional ambient intensity
+        _records->writeFloat32( userValue<float>( lpn, DIRECTIONAL_FALLOFF_EXPONENT, 0.f ) ); // Directional falloff exponent
+        _records->writeFloat32( userValue<float>( lpn, DIRECTIONAL_AMBIENT_INTENSITY, 0.f ) ); // Directional ambient intensity
         _records->writeFloat32( animPeriod ); // Animation period in seconds
         _records->writeFloat32( animPhaseDelay ); // Animation phase delay in seconds
         _records->writeFloat32( animEnabled ); // Animation enabled period in seconds
-        _records->writeFloat32( 1.f ); // Significance
-        _records->writeInt32( 0 ); // Calligraphic draw order
-        _records->writeInt32( flags ); // Flags
-        _records->writeVec3f( osg::Vec3f( 0.f, 0.f, 0.f ) ); // Axis of rotation
+        _records->writeFloat32( userValue<float>( lpn, SIGNIFICANCE, 1.f ) ); // Significance
+        _records->writeInt32( userValue<int>( lpn, DRAW_ORDER, 0 ) ); // Calligraphic draw order
+        _records->writeUInt32( flags ); // Flags
+        _records->writeVec3f( userValue<osg::Vec3f>( lpn, ANIMATION_AXIS, osg::Vec3f( 0.f, 0.f, 0.f ) ) ); // Axis of rotation
     }
 
     {

@@ -33,6 +33,7 @@ Document::Document() :
     _doUnitsConversion(true),
     _readObjectRecordData(false),
     _preserveNonOsgAttrsAsUserData(false),
+    _preserveLightPointAttrsAsUserData(false),
     _desiredUnits(METERS),
     _keepExternalReferences(false),
     _done(false),
